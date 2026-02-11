@@ -2,7 +2,12 @@ from django import forms
 from .models import Ticket, Template, Team, Category
 from django.utils.translation import gettext_lazy as _
 import magic
+import logging
 
+logger = logging.getLogger(__name__)
+
+# Maximum file size: 5MB
+MAX_FILE_SIZE = 5 * 1024 * 1024
 
 ATTACHMENT_CONTENT_TYPES = [
     'image/jpeg',
@@ -12,16 +17,29 @@ ATTACHMENT_CONTENT_TYPES = [
 
 
 class MultipleFileInput(forms.ClearableFileInput):
+    """Custom file input widget that allows multiple file selection."""
     allow_multiple_selected = True
 
 
 class MultipleFileField(forms.FileField):
+    """Custom file field that handles multiple file uploads."""
+
     def __init__(self, *args, **kwargs):
         kwargs.setdefault("widget", MultipleFileInput(
             attrs={'class': 'file-input file-input-bordered w-full'}))
         super().__init__(*args, **kwargs)
 
     def clean(self, data, initial=None):
+        """
+        Clean and validate multiple files.
+
+        Args:
+            data: File or list of files to validate
+            initial: Initial value
+
+        Returns:
+            Cleaned file or list of files
+        """
         single_file_clean = super().clean
         if isinstance(data, (list, tuple)):
             result = [single_file_clean(d, initial) for d in data]
@@ -31,25 +49,55 @@ class MultipleFileField(forms.FileField):
 
 
 def clean_attachments(files):
-    if files:
-        for file in files:
-            # Check file size
-            if file.size > 1024 * 1024 * 5:
-                raise forms.ValidationError(
-                    _('File size must be under 5MB.'))
+    """
+    Validate uploaded attachments for size and type.
 
-            # Check file type
+    Args:
+        files: File or list of files to validate
+
+    Returns:
+        Validated files
+
+    Raises:
+        ValidationError: If files don't meet requirements
+    """
+    if not files:
+        return files
+
+    if not isinstance(files, list):
+        files = [files]
+
+    for file in files:
+        # Check file size
+        if file.size > MAX_FILE_SIZE:
+            raise forms.ValidationError(
+                _('File "%(filename)s" is too large. Maximum size is 5MB.'),
+                params={'filename': file.name}
+            )
+
+        # Check file type using python-magic for security
+        try:
             uploaded_content_type = file.content_type
             mg = magic.Magic(mime=True)
             content_type = mg.from_buffer(file.read(1024))
             file.seek(0)
 
+            # Trust magic over browser-reported content type
             if content_type != uploaded_content_type:
                 uploaded_content_type = content_type
 
             if uploaded_content_type not in ATTACHMENT_CONTENT_TYPES:
                 raise forms.ValidationError(
-                    _('File type not supported. Supported types are: .jpg, .png, .pdf'))
+                    _('File "%(filename)s" type not supported. Supported types are: .jpg, .png, .pdf'),
+                    params={'filename': file.name}
+                )
+        except Exception as e:
+            logger.error(f"Error validating file {file.name}: {e}")
+            raise forms.ValidationError(
+                _('Error validating file "%(filename)s"'),
+                params={'filename': file.name}
+            )
+
     return files
 
 
